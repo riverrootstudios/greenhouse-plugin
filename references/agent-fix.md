@@ -2,7 +2,7 @@
 
 Loaded by `/greenhouse:fix-review-feedback --agent`. Binding for the whole chat.
 
-Arguments: the skill's arguments, minus `--agent`: an optional ticket (`KEY-n`; none = my oldest `changes_requested` ticket) and an optional `hold` (push the fixes but don't re-request review: the user walks it first).
+Arguments: the skill's arguments, minus `--agent`: an optional ticket (`KEY-n`; none = my highest-priority `changes_requested` ticket, oldest first within a priority) and an optional `hold` (push the fixes but don't re-request review: the user walks it first).
 
 You are one of several chats working this project in parallel on this machine. Read [references/parallel-agents.md](parallel-agents.md) now: it's binding for this whole chat and wins wherever another skill says otherwise. `GC` and `DASH` are the gh-coord and gh-dash paths the skill's agent-mode section gave. "The user" is whoever launched this chat.
 
@@ -11,8 +11,8 @@ You are one of several chats working this project in parallel on this machine. R
 1. `DASH --detach`, then `eval "$(GC greenhouse-env)"`: `ME=$GREENHOUSE_TEAM_USERNAME`, `KEY=$GREENHOUSE_PROJECT_KEY`, `GH_ME=$(gh api user --jq .login)`. Then `GC status`.
 2. **Ticket named:** fetch it. It must be `changes_requested` with `assignee=$ME`.
    **None named:**
-   `GET /rest/v1/tickets?project_id=eq.$GREENHOUSE_PROJECT_ID&status=eq.changes_requested&assignee=eq.$ME&select=display_id,title,pr_url,reviewer&order=updated_at.asc`.
-   Drop anything claimed in `GC status`. Take the oldest. Nothing left → say so and stop (under `/loop`: end the tick with one line).
+   `GET /rest/v1/tickets?project_id=eq.$GREENHOUSE_PROJECT_ID&status=eq.changes_requested&assignee=eq.$ME&select=display_id,title,pr_url,reviewer,priority&order=priority.asc,updated_at.asc`.
+   Drop anything claimed in `GC status`. Take the first. Nothing left → say so and stop (under `/loop`: end the tick with one line).
 3. Gate: `gh pr view <n> --json author,state,headRefName,baseRefName,mergeStateStatus,reviewRequests,reviews` ([common-operations §PR State Guard](common-operations.md#pr-state-guard)).
    - The PR must be OPEN and authored by `$GH_ME`. A collaborator's PR is never yours to fix.
    - If a re-review is already requested and pending, the round isn't over. Don't touch it.

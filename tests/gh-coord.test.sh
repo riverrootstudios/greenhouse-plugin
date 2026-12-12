@@ -54,6 +54,20 @@ mkdir -p "$main-22" && echo "gitdir: $main/.git/worktrees/repo-22" >"$main-22/.g
 out=$(gc paths TST-22)
 check "paths keeps a ticket's existing worktree beside the main checkout" '[[ "$out" == *"WT=$main-22" ]]' "$out"
 
+# ── worktree-setup (GH-143: nothing to copy is not a failure) ──────────────
+ENVREPO="$ROOT/envrepo"; make_repo "$ENVREPO"; mkdir -p "$ROOT/wt-env"
+wsetup() { (cd "$ENVREPO" && "$COORD" worktree-setup "$ROOT/wt-env"); }
+out=$(wsetup 2>&1); rc=$?
+check "worktree-setup with no .env file to copy exits 0 and prints nothing" '[ $rc -eq 0 ] && [ -z "$out" ]' "rc=$rc out=$out"
+echo '.env*' >"$ENVREPO/.gitignore"; echo 'A=1' >"$ENVREPO/.env.example"
+out=$(wsetup 2>&1); rc=$?
+check "worktree-setup with only a .env.example exits 0 and copies nothing" \
+  '[ $rc -eq 0 ] && [ -z "$out" ] && [ ! -e "$ROOT/wt-env/.env.example" ]' "rc=$rc out=$out"
+echo 'B=2' >"$ENVREPO/.env.local"
+out=$(wsetup 2>&1); rc=$?
+check "worktree-setup copies an ignored .env file" \
+  '[ $rc -eq 0 ] && [[ "$out" == "copied .env.local" ]] && [ "$(cat "$ROOT/wt-env/.env.local")" = B=2 ]' "rc=$rc out=$out"
+
 # ── working (GH-133: tend-ticket's pill) ───────────────────────────────────
 tend() { (cd "$REPO" && CLAUDE_CODE_SESSION_ID=s-tend "$COORD" "$@"); }
 tend working TST-20 tend >/dev/null

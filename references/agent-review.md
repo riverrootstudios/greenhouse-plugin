@@ -17,7 +17,7 @@ Run under `/loop` (`/loop 5m /greenhouse:review-pr --agent`, or `/loop /greenhou
 0. Under `/loop`, the tick's first command is `GC tick` and its last is `GC tick <minutes to the next tick>` ([parallel-agents §9](parallel-agents.md#9-under-loop)). A one-shot run skips both.
 1. `DASH --detach`, then `eval "$(GC greenhouse-env)"`: `ME=$GREENHOUSE_TEAM_USERNAME`, `KEY=$GREENHOUSE_PROJECT_KEY`, `GH_ME=$(gh api user --jq .login)`, and my initials from `org_avatar_directory` ([conventions §Current user resolution](../skills/conventions/SKILL.md#current-user-resolution)). Older tickets may carry any of the three in `reviewer`, so `ALIASES=$ME,<initials>,$GH_ME`.
 2. Query:
-   `GET /rest/v1/tickets?project_id=eq.$GREENHOUSE_PROJECT_ID&status=eq.in_review&or=(reviewer.in.($ALIASES),reviewer.is.null)&select=id,display_id,title,pr_url,reviewer,assignee,updated_at&order=updated_at.asc`
+   `GET /rest/v1/tickets?project_id=eq.$GREENHOUSE_PROJECT_ID&status=eq.in_review&or=(reviewer.in.($ALIASES),reviewer.is.null)&select=id,display_id,title,pr_url,reviewer,assignee,priority,updated_at&order=priority.asc,updated_at.asc`
    - `reviewer` null → keep it only if `gh pr view <n> --json reviewRequests` requests `$GH_ME`. A null reviewer is never assumed mine.
    - Skip PRs authored by `$GH_ME`.
    - Dependabot PRs come through this same query (GH-135): PR sync files their tickets with the project's dependency owner as `reviewer`, and `pr_url` set to the PR.
@@ -26,7 +26,7 @@ Run under `/loop` (`/loop 5m /greenhouse:review-pr --agent`, or `/loop /greenhou
    - that comment records this head sha as posted;
    - `GC status` shows a claim on the ticket (a fix chat is about to move the head, so wait for its push);
    - the head moved only by a force-push after my APPROVE (a rebase, same content): the approval survives, so check CI at the new head and note it instead of re-reviewing.
-4. Nothing left → one line ("queue clear") and end the tick. Otherwise work through them, oldest first.
+4. Nothing left → one line ("queue clear") and end the tick. Otherwise work through them in that order: highest priority first, oldest first within a priority.
 
 ## 2. Review it
 
@@ -45,7 +45,7 @@ The tick does all of its person-free work first, then asks, then waits.
 
 1. **No judgment items:** `--agent` is the user's go-ahead for review-pr's posting gate. Post the verdict (APPROVE, APPROVE with merge conditions, or REQUEST_CHANGES), record it (§4), and `GC unclaim $KEY-{n} $KEY-{n}/review`. Go on to the next PR.
 2. **Judgment items** (review-pr's Step 2f): hold this PR's verdict and keep its claim. Post one PR comment for the round, so the author can see why no verdict came: `Review r{N} at {short sha} is waiting on {user}'s decision: {one line}.` A PR left for this tick by an earlier one (step 3) already has it: when `gh pr view <n> --json comments` shows a comment starting `Review r{N} at {short sha} is waiting`, don't post another. Then go on to the next PR.
-3. **Once every PR this tick could finish is posted,** ask every judgment item the tick found in one box ([common-operations §Asking the User](common-operations.md#asking-the-user)): each item a decision brief above the box, one question per item, header and question starting with the ticket key. A box holds up to 4 questions: with more, ask the 4 oldest and leave the rest for the next tick (their PRs are released unposted, and the next tick reviews them again).
+3. **Once every PR this tick could finish is posted,** ask every judgment item the tick found in one box ([common-operations §Asking the User](common-operations.md#asking-the-user)): each item a decision brief above the box, one question per item, header and question starting with the ticket key. A box holds up to 4 questions: with more, ask the 4 with the highest priority (oldest first within a priority) and leave the rest for the next tick (their PRs are released unposted, and the next tick reviews them again).
 4. **Wait for the answer.** The tick doesn't end, and no other tick fires, while the box is open. A box that comes back unanswered is asked again in a fresh box, never decided.
 5. With the answers in: finish each held review, post its verdict (it supersedes the waiting comment), record it with the decision and its reason (§4) before the tick ends, and unclaim.
 

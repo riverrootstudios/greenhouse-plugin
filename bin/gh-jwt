@@ -14,10 +14,19 @@
 # This means most people never set a shell env var: the URL and public key ship
 # with the plugin, and the per-user API key lands in ~/.greenhouse/config.
 #
-# Cache:   ~/.greenhouse/jwt (mode 600, written atomically). Re-authenticates
-#          within 60s of expiry, or when a user-bound token is missing the
-#          team_username claim — at most once per 10 minutes for the latter
-#          (marker: ~/.greenhouse/jwt.noclaim holds the last attempt's epoch).
+# Cache:   one file per Greenhouse URL (GH-130), mode 600, written atomically:
+#            ~/.greenhouse/jwt          the shipped config/defaults URL (production)
+#            ~/.greenhouse/jwt.<host>   any other URL (staging, the local stack);
+#                                       <host> is the URL's host[:port], with every
+#                                       character outside [A-Za-z0-9.-] made "_"
+#          so sessions on different environments never overwrite each other's
+#          token, and a token minted for one URL is never sent to another.
+#          Re-authenticates within 60s of expiry, or when a user-bound token is
+#          missing the team_username claim — at most once per 10 minutes for the
+#          latter (marker: <cache>.noclaim holds the last attempt's epoch).
+#          GREENHOUSE_JWT_URL is exported beside GREENHOUSE_JWT, and a
+#          GREENHOUSE_JWT inherited from the environment is reused only when its
+#          GREENHOUSE_JWT_URL matches the URL in use.
 
 set -e
 
@@ -54,11 +63,40 @@ if [ -z "${GREENHOUSE_API_KEY:-}" ]; then
   exit 1
 fi
 
-cache="${HOME}/.greenhouse/jwt"
+# ── One token cache per URL (GH-130) ──
+# The shipped default keeps ~/.greenhouse/jwt, so every doc that names that
+# file stays true for production and /greenhouse:setup's `rm -f` still clears
+# it. Any other URL gets its own file: a staging (or local-stack) session can
+# never pick up production's token, and switching back and forth costs one
+# authenticate_key call per URL, not one per invocation.
+shipped_url=""
+if [ -f "${bin_dir}/../config/defaults" ]; then
+  shipped_url=$(sed -n 's/^[[:space:]]*GREENHOUSE_URL[[:space:]]*=//p' "${bin_dir}/../config/defaults" | tail -n 1)
+  shipped_url="${shipped_url%\"}"; shipped_url="${shipped_url#\"}"
+fi
+url_key() { local u="${1%/}"; printf '%s' "$u"; }
+
+if [ "$(url_key "$GREENHOUSE_URL")" = "$(url_key "$shipped_url")" ]; then
+  cache="${HOME}/.greenhouse/jwt"
+else
+  host="${GREENHOUSE_URL#*://}"   # drop the scheme
+  host="${host%%/*}"              # drop any path
+  host="${host##*@}"              # drop any userinfo
+  host=$(printf '%s' "$host" | tr -c 'A-Za-z0-9.-' '_')
+  cache="${HOME}/.greenhouse/jwt.${host:-_}"
+fi
 noclaim="${cache}.noclaim"
 noclaim_backoff=600
 now=$(date +%s)
-jwt="${GREENHOUSE_JWT:-}"
+
+# A token already in the environment (an earlier eval in this shell) is reused
+# only when it was minted for this same URL. Without the check, pointing an
+# interactive shell at staging and re-running the eval would send production's
+# still-valid token to staging.
+jwt=""
+if [ -n "${GREENHOUSE_JWT:-}" ] && [ "$(url_key "${GREENHOUSE_JWT_URL:-}")" = "$(url_key "$GREENHOUSE_URL")" ]; then
+  jwt="$GREENHOUSE_JWT"
+fi
 
 if [ -z "$jwt" ] && [ -f "$cache" ]; then
   jwt=$(cat "$cache")
@@ -174,6 +212,7 @@ team_username=$(decode_payload "$jwt" | jq -r '.team_username // empty' 2>/dev/n
 printf "export GREENHOUSE_URL='%s'\n" "$GREENHOUSE_URL"
 printf "export GREENHOUSE_PUBLIC_KEY='%s'\n" "$GREENHOUSE_PUBLIC_KEY"
 printf "export GREENHOUSE_JWT='%s'\n" "$jwt"
+printf "export GREENHOUSE_JWT_URL='%s'\n" "$GREENHOUSE_URL"
 printf "export GREENHOUSE_ORG_ID='%s'\n" "$org_id"
 printf "export GREENHOUSE_USER_ID='%s'\n" "$user_id"
 printf "export GREENHOUSE_TEAM_USERNAME='%s'\n" "$team_username"

@@ -15,7 +15,7 @@ Autonomously address PR review comments: parse structured `[REQUIRED]`/`[NOTED]`
 
 When `--agent` is in the arguments (typed by the user, started by gh-dash or a ticket page, or fired by a `/loop` tick), run Step 0 (Preflight) as usual, then read [references/agent-fix.md](../../references/agent-fix.md) and follow it. It wins wherever this skill says otherwise. Without `--agent`, ignore that file and run as usual.
 
-- Agent mode takes one of your PRs with changes requested (the one named, or your oldest) and fixes it in the ticket's own git worktree, alongside other chats on this machine, through gh-coord. It does what it can without you, then asks the rest in one box and waits. `hold` pushes the fixes without re-requesting review.
+- Agent mode takes one of your PRs with changes requested (the one named, or your highest priority, oldest first within a priority) and fixes it in the ticket's own git worktree, alongside other chats on this machine, through gh-coord. It does what it can without you, then asks the rest in one box and waits. `hold` pushes the fixes without re-requesting review.
 - Never switch to agent mode on your own. A general request ("fix the review comments") is the normal skill below.
 - `GC` = `${CLAUDE_PLUGIN_ROOT}/bin/gh-coord` and `DASH` = `${CLAUDE_PLUGIN_ROOT}/bin/gh-dash`. The reference file uses these names: Claude Code fills in the plugin's path here, not in a file read later.
 

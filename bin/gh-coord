@@ -343,8 +343,9 @@ case "$cmd" in
     ;;
   worktree-setup)
     [ $# -ge 1 ] && [ -d "$1" ] || { echo "usage: worktree-setup <worktree>" >&2; exit 64; }
+    # grep exits 1 when nothing matches, which pipefail would turn into a failed setup.
     git -C "$MAIN" ls-files -o -i --exclude-standard --directory \
-      | grep -E '(^|/)\.env[^/]*$' | grep -vE '\.(bak|example)|\.bak-' \
+      | { grep -E '(^|/)\.env[^/]*$' || true; } | { grep -vE '\.(bak|example)|\.bak-' || true; } \
       | while read -r f; do
           if [ -f "$1/$f" ]; then echo "kept   $f"
           else mkdir -p "$1/$(dirname "$f")" && cp "$MAIN/$f" "$1/$f" && echo "copied $f"; fi

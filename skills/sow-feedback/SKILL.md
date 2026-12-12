@@ -85,13 +85,15 @@ Every later step carries a candidate's tags wherever it names where the candidat
 Fetch the chosen notes' bodies — only theirs, once:
 
 ```
-GET /rest/v1/brainstorm_notes?id=in.({note_uuids})&select=id,body,source_url
+GET /rest/v1/brainstorm_notes?id=in.({note_uuids})&select=id,body,source_url,has_ink
 ```
+
+**Handwritten notes** (`has_ink: true`) carry a drawing that isn't transcribed. Never select `ink` (it's up to 1 MB of strokes). For each one, record `handwritten note — ink not transcribed, digesting typed text only` in the digest, and digest its typed text alone. Its body is the placeholder `✍ Handwritten note` when nothing was typed: that is not feedback, so such a note yields no candidates. Say so in Step 4 and leave it Raw. Transcription (OCR) is out of scope.
 
 Fetch the project's open tickets and customers **once per pass**, and reuse both lists for every candidate:
 
 ```
-GET /rest/v1/tickets?project_id=eq.{id}&status=not.in.(harvest,weeded)&select=id,display_id,title,status,type,assignee,summary
+GET /rest/v1/tickets?project_id=eq.{id}&status=not.in.(harvest,weeded)&select=id,display_id,title,status,type,assignee,summary,tended
 GET /rest/v1/customers?project_id=eq.{id}&select=id,name&order=name
 ```
 
@@ -230,7 +232,9 @@ Every drop reason starts with one of these words, then a colon and the specifics
 | **Concern** | A worry with no ask |
 | **Open question** | The question rides along. This is the default for anything the discussion left unsettled |
 
-When a Create overrides an earlier drop's reason (the drop said "flags cover it", and now the column is being built), the CREATE line in Step 4 says so. The batch then carries a **Decided** drop naming the new ticket, so later sowings don't follow the old reason. Step 6 records it once the ticket has its ID.
+When a Create overrides an earlier drop's reason (the drop said "flags cover it", and now the column is being built), the CREATE line in Step 4 says so. The batch then carries a **Decided** drop naming the new ticket, so later sowings don't follow the old reason. Step 4 shows it as a DROP line with a `{new ticket}` placeholder, because the ticket has no ID until Step 5 creates it. Step 6 records it with the ID filled in.
+
+When one ticket answers several candidates, the CREATE line names them (`· covers R1 + R2`) instead of the batch dropping the rest as Covered. Each covered candidate still gets its own row in the Step 7 table, pointing at the same ticket, so every candidate has an explicit decision.
 
 ---
 
@@ -245,16 +249,21 @@ Customers: N1 {name} (linked) · N2 {name} (new — will be added and linked) ·
 
 About to:
   • CREATE  — "{title}" [{type}] · rung {n}: {what} — cheaper: {alternative}, not enough because {why}
-              {· promised}{ · earlier asks: {dates}}{ · overrides {date} drop "{reason}"}{ · open_decisions: {deferred detail}}
+              {· covers R1 + R2}{ · promised}{ · earlier asks: {dates}}{ · overrides {date} drop "{reason}"}{ · open_decisions: {deferred detail}}
   • CREATE  — "{title}" [no_code]{ · blocks {titles or display_ids}}
-  • UPDATE {display_id} — add AC: {one-liner}
-  • UPDATE {display_id} — open_decisions: {the unsettled point}{ · blocks {...}}
+  • UPDATE {display_id} — add AC: {one-liner}{ · re-tend}
+  • UPDATE {display_id} — open_decisions: {the unsettled point}{ · blocks {...}}{ · re-tend}
   • DROP   R{n} — {requirement} ({Word}: {reason})
+  • DROP   R{n} — Decided: {new ticket} {the rule it sets}; supersedes the {date} "{note}" drop
 ```
 
 In a combined pass every CREATE, UPDATE and DROP line names its candidate's notes right after the title or `R{n}` (`· N1, N3`).
 
-Then one confirm box ([common-operations §Asking the User](../../references/common-operations.md#asking-the-user)), the plan staying visible above it: header `Sow`, question `Sow "{note title}": write this batch?` (a combined pass: `Sow {N} notes: write this batch?`), options **Write it** (recommended) and **Change something** (the person says what, and the batch is shown again). The rung, the cheaper alternative and the customer link are approved in this same confirm. They add no new question. Wait for approval. Iterate on feedback.
+- **`· covers R1 + R2`**: the candidates this one ticket answers (see [Drop reasons](#drop-reasons)). Leave it off when the ticket answers only its own.
+- **`· re-tend`**: the ticket's `tended` is true, so this update flips it back to untended (Step 5). A ticket that was never tended gets no mark and is left as it is.
+- **The Decided-override DROP**: one for each CREATE that carries `· overrides`. `{new ticket}` stays a placeholder here. Step 6 fills in the display ID once Step 5 has created the ticket.
+
+Then one confirm box ([common-operations §Asking the User](../../references/common-operations.md#asking-the-user)), the plan staying visible above it: header `Sow`, question `Sow "{note title}": write this batch?` (a combined pass: `Sow {N} notes: write this batch?`), options **Write it** (recommended) and **Change something** (the person says what, and the batch is shown again). The rung, the cheaper alternative, the customer link, `· covers`, `· re-tend` and the Decided-override drop are approved in this same confirm. They add no new question. Wait for approval. Iterate on feedback.
 
 ---
 
@@ -288,13 +297,14 @@ A *partly settled* create gets the deferred detail in `open_decisions`, one open
 **Updates** — for each existing ticket:
 
 1. PATCH the ticket: append to `acceptance_criteria` (use the temp-file + `--rawfile` pattern from [common-operations §Posting Comments](../../references/common-operations.md#posting-comments-and-patching-multi-line-ticket-fields)), and set `change_note` to a one-liner: `via brainstorm '{note title/excerpt}': {what changed}` (a candidate from several notes: `via brainstorms '{title}', '{title}': {what changed}`). Include `updated_by`: `${GREENHOUSE_TEAM_USERNAME}`.
+   - **Re-tend flag:** when the ticket's `tended` is true (the `· re-tend` mark in Step 4), the same PATCH also sets `"tended": false`, and `change_note` ends with ` — needs re-tending`. Criteria added after tending haven't been through it, so tend has to see the ticket again before an agent picks it up. This applies whether the update appends `acceptance_criteria` or `open_decisions`. A ticket whose `tended` is already false is left as it is.
 2. Enqueue the notification — the note text is frozen at enqueue time by design:
    ```
    POST /rest/v1/rpc/log_ticket_change
    {"p_ticket_id": "{uuid}", "p_actor": "${GREENHOUSE_TEAM_USERNAME}", "p_action": "updated",
-    "p_changes": {"notify": true, "change_note": "via brainstorm '{...}': {what changed}"}}
+    "p_changes": {"notify": true, "change_note": "via brainstorm '{...}': {what changed}{ — needs re-tending}"}}
    ```
-   The `notify` marker is what makes the row deliverable — a plain PATCH never notifies.
+   The `notify` marker is what makes the row deliverable — a plain PATCH never notifies. Its `change_note` is the PATCH's, word for word, including ` — needs re-tending` when the PATCH flipped `tended`.
 
 **Decision tickets** — for each candidate the user steered into a no_code ticket in Step 2.5:
 
@@ -333,7 +343,7 @@ POST /rest/v1/brainstorm_triage
 
 In a combined pass, a note's `tickets_touched` is the tickets its candidates created or updated, its `dropped` is the drops of its candidates (a drop from two notes goes in both rows), and its `action_summary` counts only its own. Every chosen note gets its row, including one whose every ask merged into a candidate first raised in another note, so each turns Planted.
 
-On a re-sow, a candidate this note's earlier sowing already dropped for the same reason isn't recorded again. `dropped` carries every Drop, every **Open question** from Step 2.5, and any **Decided** override from Step 3, which names the ticket created in Step 5. Each reason starts with a [drop word](#drop-reasons).
+On a re-sow, a candidate this note's earlier sowing already dropped for the same reason isn't recorded again. `dropped` carries every Drop, every **Open question** from Step 2.5, and any **Decided** override from Step 3, with Step 4's `{new ticket}` placeholder replaced by the display ID Step 5 created (`Decided: GH-150 builds the class-code column; supersedes the 2026-10-02 "Q3 call" drop`). Each reason starts with a [drop word](#drop-reasons).
 
 This flips each note Raw → Planted (the web UI badge reads these rows).
 
@@ -347,13 +357,16 @@ This flips each note Raw → Planted (the web UI badge reads these rows).
 | # | Requirement | Decision | Ticket |
 |---|-------------|----------|--------|
 | 1 | {req}       | created (code)    | {ID}   |
-| 2 | {req}       | created (no_code) | {ID}   |
-| 3 | {req}       | updated  | {ID}   |
-| 4 | {req}       | dropped — {Word}: {reason} | — |
+| 2 | {req}       | covered by R1's ticket | {same ID} |
+| 3 | {req}       | created (no_code) | {ID}   |
+| 4 | {req}       | updated · re-tend | {ID}   |
+| 5 | {req}       | dropped — {Word}: {reason} | — |
 
 {Customer: {name} linked — only when Step 5 linked one.}
 {Note summary written — only when the note was long enough to get one.}
 ```
+
+A candidate a CREATE's `· covers` named gets its own row, pointing at that ticket. An update that flipped `tended` reads `updated · re-tend`; any other update reads `updated`.
 
 A combined pass heads it `## Sown: {N} notes`, adds a **Notes** column (`N1, N3`) after **Requirement**, and replaces the two lines above with one per note:
 

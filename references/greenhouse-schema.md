@@ -27,9 +27,11 @@ Supabase PostgreSQL backend for the Greenhouse plugin. All access via PostgREST 
 `blocks` · `relates_to` · `duplicates` · `caused_by`
 
 ### activity_action
-`created` · `updated` · `commented` · `relation_added` · `relation_removed` · `status_changed` · `epic_created` · `epic_updated` · `epic_status_changed` · `attachment_added` · `attachment_removed`
+`created` · `updated` · `commented` · `relation_added` · `relation_removed` · `status_changed` · `epic_created` · `epic_updated` · `epic_status_changed` · `attachment_added` · `attachment_removed` · `due_reminder`
 
 `attachment_added` / `attachment_removed` (GH-66) carry `{file_name, size_bytes}` in `value_was`. They are audit-only: `get_deliverable_notifications()` never dispatches them and a Slack rule's `events` CHECK cannot name them.
+
+`due_reminder` (GH-93) is written only by `enqueue_due_reminders()` (the dispatch cron, actor `system`), never by a skill. Its `value_was` is `{due_date, kind}` with kind `day_before` or `day_of`: the date the reminder was for, not a prior value. It is delivered as Slack event `due_reminder` and, to whoever's move it is, as an opt-in email.
 
 ### pr_stage
 `drafting` · `awaiting_review` · `awaiting_changes` · `awaiting_re_review` · `checks_failing` · `checks_running` · `ready_to_merge`
@@ -70,7 +72,7 @@ All data tables include an `org_id` column (UUID, NOT NULL, FK → organizations
 | key | TEXT | yes, unique | — | Uppercase prefix for ticket IDs (e.g., `RG`) |
 | description | TEXT | no | — | |
 | default_branch | TEXT | yes | `main` | |
-| repository_url | TEXT | no | — | GitHub repo URL |
+| repository_url | TEXT | no | — | Repo URL; a github.com one is what PR sync, `set_github_token` and sync-usage attribution key on. Set at creation, and changeable afterwards by org owners and admins only (42501) — `trg_guard_repository_url` (GH-150). Set on the project's **Connect a repo** card. Moving it off a GitHub owner keeps that owner's `github_connections` token, shown as unused on Org Settings → GitHub until removed |
 | next_ticket_number | INTEGER | yes | 1 | Atomic counter (managed by `create_ticket`) |
 | org_id | UUID | yes | — | FK → organizations |
 | dependency_owner | TEXT | no | — | `team_username` of whoever reviews and merges the project's Dependabot PRs: assignee and reviewer of the tickets PR sync files for them; NULL = filed unassigned (GH-135). Org admins and owners only (42501), and only a member of the project's org (22023) — `trg_guard_dependency_owner`. Set in Project settings |
@@ -85,7 +87,7 @@ All data tables include an `org_id` column (UUID, NOT NULL, FK → organizations
 | Column | Type | Required | Default | Notes |
 |--------|------|----------|---------|-------|
 | id | UUID | PK | auto | |
-| project_id | UUID | yes | — | FK → projects |
+| project_id | UUID | yes | — | FK → projects. `trg_guard_epic_project` (GH-149): 23514 when the epic has tickets — clear their epic_id before moving it to another project. |
 | name | TEXT | yes | — | |
 | description | TEXT | no | — | |
 | status | epic_status | yes | `planning` | |
@@ -126,10 +128,11 @@ The core table. Everything revolves around this.
 | actual_complexity | complexity_score | no | — | Real (set at merge) |
 | assignee | TEXT | no | — | `"dan"`, `"mb"` |
 | reviewer | TEXT | no | — | |
-| epic_id | UUID | no | — | FK → epics |
+| epic_id | UUID | no | — | FK → epics. Must be an epic in the ticket's own project — `trg_guard_ticket_epic_project` (GH-92): 23514 otherwise; another org's epic is the (epic_id, org_id) key's 23503. |
 | acceptance_criteria | TEXT | no | — | Checkbox list |
 | summary | TEXT | no | — | One/two-sentence non-technical "what this delivers" — Slack body for created/status events. Set via `p_summary`, refreshed by `tend-ticket` |
 | change_note | TEXT | no | — | One-line "what recently changed" display field; delivery text is frozen in `activity_log.value_was` at enqueue |
+| due_date | DATE | no | — | Calendar day the ticket is due, `YYYY-MM-DD` (no time, no zone). Set via `p_due_date` or PATCH; `null` clears it. Reminders go out the day before and the morning of (09:00 America/New_York) through the project's Slack rules and each person's email preference. A change is audit-only (never posts) |
 | implementation_plan | TEXT | no | — | Plan before work |
 | implementation_notes | TEXT | no | — | Decisions during work |
 | open_decisions | TEXT | no | — | One checkbox line per decision; see [open_decisions format](#open_decisions-format) |
@@ -410,7 +413,7 @@ Per-project Slack routing. One rule = one channel (a Slack incoming webhook is c
 | name | TEXT | yes | — | e.g. `"Dev firehose"` |
 | enabled | BOOLEAN | yes | true | |
 | channel_label | TEXT | no | — | Display only — routing is the webhook |
-| events | TEXT[] | yes | `{}` | Subset of: created, sprouted, in_bloom, in_review, changes_requested, harvest, weeded, updated, brainstorm (CHECK). `brainstorm` (GH-67) fires when a note is saved on the project; its message format is fixed and ignores `body_fields` |
+| events | TEXT[] | yes | `{}` | Subset of: created, sprouted, in_bloom, in_review, changes_requested, harvest, weeded, updated, brainstorm, handed_off, due_reminder (CHECK). `brainstorm` (GH-67) fires when a note is saved on the project; its message format is fixed and ignores `body_fields`. `due_reminder` (GH-93) posts the day before and the morning a ticket is due |
 | body_fields | TEXT[] | yes | `{}` | Subset of: summary, change_note, pr_url, actor, reviewer, priority, labels, complexity (CHECK) |
 | webhook_set_at | TIMESTAMPTZ | no | — | Stamped by `set_/clear_rule_slack_webhook`; the URL itself lives in Vault (`slack_webhook_<rule_id>`), never selectable |
 | created_by | TEXT | yes | `system` | |
@@ -505,7 +508,8 @@ POST /rest/v1/rpc/create_ticket
   "p_compliance_tags": ["soc2"],    -- optional
   "p_created_by": "dan",            -- default: system
   "p_rank": "0|hzzzzz:",            -- optional (LexoRank manual order)
-  "p_summary": "..."                -- optional but always set it: plain-English Slack body
+  "p_summary": "...",               -- optional but always set it: plain-English Slack body
+  "p_due_date": "2026-12-12"        -- optional: YYYY-MM-DD calendar date (GH-93)
 }
 ```
 
